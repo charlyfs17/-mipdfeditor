@@ -477,11 +477,11 @@ details.box>summary small{font:500 10px/1 var(--f-label);text-transform:uppercas
 <style id="print-pages"></style>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script>
+<script type="module">
 "use strict";
+// pdf.js 6.5.438 (legacy build) is served from this same folder, together with its fonts and character maps
+window.pdfjsLib = await import('./pdfjs-6.5.438.js').catch(e => { console.error(e); return null; });
 (() => {
 /* ───────────── libraries & helpers ───────────── */
 if (!window.PDFLib || !window.pdfjsLib) {
@@ -490,7 +490,25 @@ if (!window.PDFLib || !window.pdfjsLib) {
 }
 const { PDFDocument, StandardFonts, rgb, degrees, BlendMode, LineCapStyle,
   PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } = PDFLib;
-try { pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; } catch {}
+/* PDFs that do not embed their fonts, or that use predefined character maps, need this extra data:
+   without it pdf.js draws blank text or wrong symbols. It is only downloaded when a document asks for it. */
+let pdfData = null;
+class PdfDataFactory {
+  constructor() {}
+  async fetch({ kind, filename }) {
+    if (kind === 'wasmUrl') { const r = await fetch('./' + filename); if (!r.ok) throw new Error('No se pudo cargar ' + filename); return new Uint8Array(await r.arrayBuffer()); }
+    pdfData ??= fetch('./pdfjs-data.zip').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); }).then(b => JSZip.loadAsync(b));
+    let zip;
+    try { zip = await pdfData; }
+    catch (e) { pdfData = null; toast('No se pudieron cargar las fuentes de apoyo: algunas letras pueden verse mal. Revisa la conexión y vuelve a abrir el archivo.', true); throw e; }
+    const f = zip.file(filename); if (!f) throw new Error('Falta ' + filename);
+    return f.async('uint8array');
+  }
+}
+pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs-worker-6.5.438.js';
+const pdfWorker = new pdfjsLib.PDFWorker({ name: 'mipdfeditor' }); // one worker shared by every open document
+const openPdfjs = bytes => pdfjsLib.getDocument({ data: bytes.slice(), worker: pdfWorker, BinaryDataFactory: PdfDataFactory, useWorkerFetch: false,
+  cMapUrl: './', cMapPacked: true, standardFontDataUrl: './', wasmUrl: './' }).promise;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -778,7 +796,7 @@ const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 const isImg = f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name);
 async function loadPdfBytes(bytes, name) {
   let pdfjs;
-  try { pdfjs = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; }
+  try { pdfjs = await openPdfjs(bytes); }
   catch (e) { if (e && e.name === 'PasswordException') throw new Error(`${name} está protegido con contraseña de apertura. Quítale la protección y vuelve a abrirlo.`); throw new Error(`${name} no es un PDF válido o está dañado.`); }
   const src = { id: nid('s'), kind: 'pdf', name, bytes, pdfjs, lib: null, hasForm: false, encrypted: false, ver: 0 };
   try { src.lib = await PDFDocument.load(bytes, { updateMetadata: false }); }
@@ -1759,8 +1777,8 @@ async function applyFields(src) {
     }
     const bytes = await src.lib.save({ updateFieldAppearances: true });
     src.bytes = bytes; src.lib = await PDFDocument.load(bytes, { updateMetadata: false });
-    const old = src.pdfjs; src.pdfjs = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; src.ver++;
-    try { old?.destroy(); } catch {}
+    const old = src.pdfjs; src.pdfjs = await openPdfjs(bytes); src.ver++;
+    try { old?.loadingTask.destroy(); } catch {}
     for (const pg of S.pages) if (pg.src === src.id) { if (views.has(pg.uid)) renderView(pg.uid); refreshThumb(pg.uid); }
   } catch (e) { console.error(e); toast('No se pudo actualizar el campo: ' + e.message, true); }
 }
