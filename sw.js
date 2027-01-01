@@ -1,7 +1,7 @@
 // MiPDFeditor service worker: makes the app work offline after the first visit.
-const CACHE = 'mipdfeditor-v9';
+const CACHE = 'mipdfeditor-v10';
 const CORE = [
-  './pdfjs-6.5.438.js', './pdfjs-worker-6.5.438.js', './pdfjs-data.zip', './jbig2.wasm', './openjpeg.wasm',
+  './pdfjs-6.5.438.js', './pdfjs-worker-6.5.438.js', './pdfjs-data.zip', './pdf-lib-crypt-2.11.1.js', './jbig2.wasm', './openjpeg.wasm',
   './', './index.html', './manifest.webmanifest', './icon-v5.svg', './icon-192-v5.png', './icon-512-v5.png', './icon-maskable-v5.png',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',

@@ -149,7 +149,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .field>span,.lbl{font-size:12px;font-weight:500;color:var(--muted)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .row>.field{flex:1;min-width:90px}
-.inp{height:32px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);padding:0 9px;width:100%;min-width:0}
+.inp{box-sizing:border-box;height:32px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);padding:0 9px;width:100%;min-width:0}
 textarea.inp{height:auto;min-height:64px;padding:7px 9px;resize:vertical;line-height:1.4}
 .inp:focus{outline:none;border-color:var(--accent);background:var(--surface)}
 input[type="range"]{width:100%;accent-color:var(--accent)}
@@ -291,6 +291,7 @@ details.box>summary small{font:500 10px/1 var(--f-label);text-transform:uppercas
   <symbol id="i-compress" viewBox="0 0 24 24"><path d="M9 3v5H4M15 3v5h5M9 21v-5H4M15 21v-5h5"/></symbol>
   <symbol id="i-photo" viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.5-2h6l1.5 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="12.5" r="3.2"/></symbol>
   <symbol id="i-txt" viewBox="0 0 24 24"><path d="M4 6h16M4 10h16M4 14h10M4 18h7"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14v2.5"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
@@ -301,6 +302,7 @@ details.box>summary small{font:500 10px/1 var(--f-label);text-transform:uppercas
     <div class="docname">
       <input id="docname" aria-label="Nombre del archivo al guardar" spellcheck="false">
       <span class="tag" id="sample-tag" hidden>Ejemplo</span>
+      <span class="tag" id="lock-tag" hidden title="Los PDF que guardes pedirán contraseña para abrirse">Con contraseña</span>
     </div>
     <button class="btn" id="b-open" title="Abrir PDF o imágenes (Ctrl+O)"><svg class="i"><use href="#i-open"/></svg><span class="hide-sm">Abrir</span></button>
     <button class="btn icon ghost" id="b-undo" title="Deshacer (Ctrl+Z)" aria-label="Deshacer"><svg class="i"><use href="#i-undo"/></svg></button>
@@ -416,6 +418,24 @@ details.box>summary small{font:500 10px/1 var(--f-label);text-transform:uppercas
             </div>
           </div>
         </details>
+        <details class="box" id="d-lock">
+          <summary><svg class="i"><use href="#i-lock"/></svg>Proteger con contraseña <small id="lock-on" hidden>Activa</small></summary>
+          <div class="box-body">
+            <form id="lock-form" style="display:flex;flex-direction:column;gap:10px">
+              <p class="hint">El PDF se cifra (AES-256) y pedirá la contraseña al abrirlo en cualquier lector.</p>
+              <label class="field"><span>Contraseña</span><input class="inp" id="lock-p1" type="password" autocomplete="new-password" spellcheck="false"></label>
+              <label class="field"><span>Repítela</span><input class="inp" id="lock-p2" type="password" autocomplete="new-password" spellcheck="false"></label>
+              <label class="check"><input type="checkbox" id="lock-see">Mostrar lo que escribo</label>
+              <p class="hint" id="lock-msg" role="alert" hidden style="color:var(--danger)"></p>
+              <p class="hint"><b>Apúntala:</b> si la olvidas, no hay forma de recuperar el PDF.</p>
+              <button class="btn sm primary" id="b-lock" type="submit">Guardar con contraseña…</button>
+            </form>
+            <div id="lock-active" hidden>
+              <p class="hint" style="margin-bottom:10px">Activa. Todos los PDF que guardes de este documento (también al extraer, dividir o comprimir) pedirán la contraseña.</p>
+              <button class="btn sm" id="b-unlock" type="button">Quitar contraseña</button>
+            </div>
+          </div>
+        </details>
         <details class="box" id="d-forms">
           <summary><svg class="i"><use href="#i-form"/></svg>Rellenar formulario</summary>
           <div class="box-body" id="forms-body"></div>
@@ -507,8 +527,22 @@ class PdfDataFactory {
 }
 pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs-worker-6.5.438.js';
 const pdfWorker = new pdfjsLib.PDFWorker({ name: 'mipdfeditor' }); // one worker shared by every open document
-const openPdfjs = bytes => pdfjsLib.getDocument({ data: bytes.slice(), worker: pdfWorker, BinaryDataFactory: PdfDataFactory, useWorkerFetch: false,
+const openPdfjs = (bytes, password) => pdfjsLib.getDocument({ data: bytes.slice(), password, worker: pdfWorker, BinaryDataFactory: PdfDataFactory, useWorkerFetch: false,
   cMapUrl: './', cMapPacked: true, standardFontDataUrl: './', wasmUrl: './' }).promise;
+/* password protection: @cantoo/pdf-lib 2.11.1, loaded only when a PDF has to be encrypted or decrypted */
+let cryptLib = null;
+const loadCrypt = () => cryptLib ??= import('./pdf-lib-crypt-2.11.1.js').catch(() => { cryptLib = null; throw new Error('no se pudo cargar el módulo de contraseñas; revisa la conexión e inténtalo otra vez'); });
+const normPass = p => p.normalize('NFKC');
+async function encryptBytes(bytes, password) {
+  const { PDFDocument: Doc } = await loadCrypt();
+  const d = await Doc.load(bytes, { updateMetadata: false });
+  d.encrypt({ userPassword: password, ownerPassword: password, algorithm: 'AES-256', permissions: { printing: 'highResolution', modifying: true, copying: true, annotating: true, fillingForms: true, contentAccessibility: true, documentAssembly: true } });
+  return d.save({ useObjectStreams: true });
+}
+async function decryptBytes(bytes, password) {
+  const { PDFDocument: Doc } = await loadCrypt();
+  return (await Doc.load(bytes, { password, updateMetadata: false })).save({ useObjectStreams: true });
+}
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -538,9 +572,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const raf = () => new Promise(r => requestAnimationFrame(() => r()));
 
 function toast(msg, err = false) {
-  const t = el('div', { class: 'toast' + (err ? ' err' : ''), text: msg });
+  const t = el('div', { class: 'toast' + (err === true ? ' err' : ''), text: msg });
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), err ? 6000 : 3200);
+  setTimeout(() => t.remove(), err === 'long' ? 9000 : err ? 6000 : 3200);
 }
 let busyEl = null;
 function busy(msg) {
@@ -583,6 +617,7 @@ const S = {
   meta: { title: '', author: '', subject: '', keywords: '' },
   flatten: true, imgMode: 'a4',
   fileName: 'documento.pdf', isSample: false, fileHandle: null,
+  password: null,       // when set, every PDF written from this document is encrypted with it
   drag: null,
 };
 const pageBy = uid => S.pages.find(p => p.uid === uid);
@@ -795,11 +830,28 @@ const redo = () => restore(H.redo, H.undo);
 const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 const isImg = f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name);
 async function loadPdfBytes(bytes, name) {
-  let pdfjs;
-  try { pdfjs = await openPdfjs(bytes); }
-  catch (e) { if (e && e.name === 'PasswordException') throw new Error(`${name} está protegido con contraseña de apertura. Quítale la protección y vuelve a abrirlo.`); throw new Error(`${name} no es un PDF válido o está dañado.`); }
-  const src = { id: nid('s'), kind: 'pdf', name, bytes, pdfjs, lib: null, hasForm: false, encrypted: false, ver: 0 };
-  try { src.lib = await PDFDocument.load(bytes, { updateMetadata: false }); }
+  let pdfjs, password = null, restricted = false;
+  for (let wrong = false; !pdfjs;) {
+    try { pdfjs = await openPdfjs(bytes, password ?? undefined); }
+    catch (e) {
+      if (e?.name !== 'PasswordException') throw new Error(`${name} no es un PDF válido o está dañado.`);
+      password = await askPassword(name, wrong); wrong = true;
+      if (password == null) throw new Error(`${name} no se ha abierto: hace falta su contraseña.`);
+      busy('Abriendo archivos…');
+    }
+  }
+  if (password != null) {
+    // work on a decrypted copy in memory, unless the author also forbade editing, copying or printing
+    const perms = await pdfjs.getPermissions().catch(() => null);
+    restricted = !!perms && [4, 8, 16, 1024].some(f => ![...perms].includes(f));
+    if (!restricted) {
+      try { const plain = await decryptBytes(bytes, password), again = await openPdfjs(plain); pdfjs.loadingTask.destroy(); pdfjs = again; bytes = plain; }
+      catch (e) { console.warn('descifrado', e); restricted = true; }
+    }
+  }
+  const src = { id: nid('s'), kind: 'pdf', name, bytes, pdfjs, lib: null, hasForm: false, encrypted: false, ver: 0, password };
+  if (restricted) { src.encrypted = true; toast(`${name} tiene restricciones de seguridad: sus páginas se guardarán como imagen.`); }
+  else try { src.lib = await PDFDocument.load(bytes, { updateMetadata: false }); }
   catch (e) {
     if (/encrypt/i.test(e.message || '')) { src.encrypted = true; toast(`${name} tiene restricciones de seguridad: sus páginas se guardarán como imagen.`); }
     else { try { src.lib = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true }); } catch { src.encrypted = true; } }
@@ -812,6 +864,23 @@ async function loadPdfBytes(bytes, name) {
     pages.push({ uid: nid('p'), src: src.id, idx: i, baseRot: p.rotate || 0, rot: 0, box: [...p.view], annots: [] });
   }
   return { src, pages };
+}
+// resolves to the typed password, or null if the user gives up
+function askPassword(name, wrong) {
+  unbusy();
+  return new Promise(resolve => {
+    let val = null;
+    const inp = el('input', { class: 'inp', type: 'password', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Contraseña' });
+    const see = el('input', { type: 'checkbox', onchange: () => { inp.type = see.checked ? 'text' : 'password'; } });
+    const body = el('div', { style: 'display:flex;flex-direction:column;gap:12px' },
+      el('p', { style: 'margin:0;overflow-wrap:anywhere' }, el('b', { text: name }), ' está protegido. Escribe su contraseña para abrirlo.'),
+      inp, wrong ? el('p', { class: 'hint', role: 'alert', style: "color:var(--danger)", text: 'Esa contraseña no es correcta. Prueba otra vez.' }) : null,
+      el('label', { class: 'check' }, see, 'Mostrar lo que escribo'));
+    let close; const ok = () => { if (!inp.value) { inp.focus(); return; } val = normPass(inp.value); close(); };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+    close = modal('PDF con contraseña', body, c => [el('button', { class: 'btn', onclick: c }, 'Cancelar'), el('button', { class: 'btn primary', onclick: ok }, 'Abrir')], { onClose: () => resolve(val) });
+    inp.focus();
+  });
 }
 async function imageFromBlob(blob) {
   const url = URL.createObjectURL(blob); const img = new Image(); img.src = url;
@@ -853,7 +922,9 @@ async function addFiles(files, { replace = false, at = null, handle = null } = {
     }
     if (!newPages.length) return;
     commit();
+    const locked = newPages.some(p => S.sources.get(p.src)?.password != null);
     if (replace) {
+      S.password = files.length === 1 ? firstPdf?.password ?? null : null; updateLockUI();
       S.pages = newPages; S.sel.clear(); S.selAnn = null; S.isSample = false;
       S.fileHandle = handle && files.length === 1 && isPdf(files[0]) ? handle : null; updateSaveUI();
       S.fileName = baseName(files[0].name) + '.pdf';
@@ -870,6 +941,8 @@ async function addFiles(files, { replace = false, at = null, handle = null } = {
     refreshStructure(); renderForms(); updateSampleUI();
     await raf(); scrollToPage(S.current);
     toast(`${newPages.length} ${newPages.length === 1 ? 'página añadida' : 'páginas añadidas'}`);
+    if (locked) toast(S.password != null ? 'Este documento tiene contraseña: los PDF que guardes la mantendrán. Puedes quitarla en Documento → Proteger con contraseña.'
+      : 'Has añadido un PDF con contraseña, pero el resultado se guardará sin ella. Si la quieres, ponla en Documento → Proteger con contraseña.', 'long');
   } finally { unbusy(); }
 }
 
@@ -1014,7 +1087,8 @@ async function buildPdf(pages, { rasterize = false, dpi = 150, quality = 0.75, p
   if (S.meta.subject) out.setSubject(S.meta.subject);
   if (S.meta.keywords) out.setKeywords(S.meta.keywords.split(',').map(s => s.trim()).filter(Boolean));
   out.setProducer('MiPDFeditor'); out.setCreator('MiPDFeditor');
-  return out.save({ useObjectStreams: true });
+  const bytes = await out.save({ useObjectStreams: true });
+  return S.password != null ? encryptBytes(bytes, S.password) : bytes;
 }
 async function guarded(fn, label) {
   try { await fn(); } catch (e) { console.error(e); toast(`${label}: ${e.message || e}`, true); } finally { unbusy(); }
@@ -1661,6 +1735,28 @@ $('#b-saveas').onclick = saveAs;
 $('#b-save').onclick = saveMain;
 $('#b-undo').onclick = undo; $('#b-redo').onclick = redo;
 
+/* password */
+function updateLockUI() {
+  const on = S.password != null;
+  $('#lock-on').hidden = $('#lock-tag').hidden = $('#lock-active').hidden = !on; $('#lock-form').hidden = on;
+  $('#lock-p1').value = $('#lock-p2').value = ''; $('#lock-msg').hidden = true;
+  $('#lock-see').checked = false; $('#lock-p1').type = $('#lock-p2').type = 'password';
+}
+$('#lock-see').addEventListener('change', e => { $('#lock-p1').type = $('#lock-p2').type = e.target.checked ? 'text' : 'password'; });
+$('#lock-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const a = $('#lock-p1'), b = $('#lock-p2'), msg = $('#lock-msg');
+  const fail = (t, f) => { msg.textContent = t; msg.hidden = false; f.focus(); };
+  if (!S.pages.length) return toast('No hay páginas que guardar.', true);
+  if (!a.value) return fail('Escribe una contraseña.', a);
+  if (a.value !== b.value) return fail('Las dos contraseñas no coinciden.', b);
+  const p = normPass(a.value);
+  if (new TextEncoder().encode(p).length > 127) return fail('Es demasiado larga: el máximo son 127 caracteres.', a);
+  S.password = p; updateLockUI();
+  await saveAs();
+});
+$('#b-unlock').onclick = () => { S.password = null; updateLockUI(); toast('Contraseña quitada. Guarda el PDF para tener una copia sin protección.'); };
+
 /* watermark */
 const wmIn = () => { S.wm.on = $('#wm-en').checked; S.wm.text = $('#wm-text').value; S.wm.size = clamp(+$('#wm-size').value || 64, 8, 200); S.wm.angle = clamp(+$('#wm-angle').value || 0, -90, 90); S.wm.opacity = +$('#wm-op').value / 100; $('#wm-opv').textContent = $('#wm-op').value + ' %'; decorChanged(); };
 ['wm-en', 'wm-text', 'wm-size', 'wm-angle', 'wm-op'].forEach(id => $('#' + id).addEventListener('input', () => { if (id !== 'wm-en' && !$('#wm-en').checked) $('#wm-en').checked = true; wmIn(); }));
@@ -2020,6 +2116,7 @@ async function loadSample() {
   pages[0].annots.push(
     { id: nid('n'), type: 'highlight', x1: 186, y1: calY - 4, x2: 400, y2: calY + 11.5, color: '#ffd400' },
     { id: nid('n'), type: 'text', x: 410, y: calY + 1, text: '¿ECT confirmado\ncon el proveedor?', size: 10, font: 'Helvetica-Bold', color: '#d42a2a', rot: 0 });
+  S.password = null; updateLockUI();
   S.pages = pages; S.isSample = true; S.fileName = 'ficha-tecnica-CJ-0201.pdf';
   S.meta = { title: 'Ficha técnica CJ-0201-400', author: 'Departamento técnico', subject: 'Caja solapa americana FEFCO 0201', keywords: '' };
   S.current = pages[0].uid;
